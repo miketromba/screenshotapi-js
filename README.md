@@ -83,7 +83,6 @@ const result = await client.screenshot({
 	type: 'webp',
 	quality: 90,
 	colorScheme: 'dark',
-	waitUntil: 'networkidle0',
 	waitForSelector: '[data-ready="true"]',
 	delay: 500,
 	blockAds: true,
@@ -101,6 +100,8 @@ const result = await client.screenshot({
 	}
 })
 ```
+
+Left alone, we judge for ourselves when a page has settled. If a page needs more, name an element to wait for with `waitForSelector`, or add a `delay` in milliseconds.
 
 For HTML rendering, pass `html`. The SDK automatically switches to `POST /api/v1/screenshot`.
 
@@ -122,14 +123,14 @@ const pdf = await client.screenshot({
 | `type`                  | `'png' \| 'jpeg' \| 'webp' \| 'pdf'`             | `'png'`          | Output format                |
 | `quality`               | `number`                                         | `100`            | JPEG/WebP quality, 1-100     |
 | `colorScheme`           | `'light' \| 'dark'`                              | Page default     | Preferred color scheme       |
-| `waitUntil`             | `'load' \| 'domcontentloaded' \| 'networkidle0' \| 'networkidle2'` | `networkidle2` | Page readiness signal |
+| `waitUntil`             | `'load' \| 'domcontentloaded' \| 'networkidle0' \| 'networkidle2'` | We judge for ourselves | What to wait for instead of our own judgment. For older calls |
 | `waitForSelector`       | `string`                                         | None             | CSS selector to wait for     |
 | `delay`                 | `number`                                         | None             | Extra wait after page load   |
 | `blockAds`              | `boolean`                                        | `false`          | Block common ad network requests |
 | `removeCookieBanners`   | `boolean`                                        | `false`          | Attempt to remove cookie banners |
 | `cssInject`             | `string`                                         | None             | CSS injected before capture  |
 | `jsInject`              | `string`                                         | None             | JavaScript evaluated before capture |
-| `stealthMode`           | `boolean`                                        | `false`          | Enable bot-evasion browser settings |
+| `stealthMode`           | `boolean`                                        | `false`          | Still accepted for older calls, but does nothing |
 | `devicePixelRatio`      | `1 \| 2 \| 3`                                    | `1`              | Device pixel ratio           |
 | `timezone`              | `string`                                         | Server default   | IANA timezone                |
 | `locale`                | `string`                                         | Server default   | BCP 47 locale                |
@@ -156,8 +157,7 @@ import {
 } from 'screenshotapi-to'
 
 const client = new ScreenshotAPI({
-	apiKey: process.env.SCREENSHOTAPI_KEY!,
-	timeout: 30_000
+	apiKey: process.env.SCREENSHOTAPI_KEY!
 })
 
 try {
@@ -171,6 +171,7 @@ try {
 		console.error(`No credits remaining. Balance: ${error.balance}`)
 	} else if (error instanceof ScreenshotFailedError) {
 		console.error(`Capture failed: ${error.message}`)
+		console.error(error.fix)
 	} else if (error instanceof ScreenshotTimeoutError) {
 		console.error(`Timed out after ${error.timeoutMs}ms`)
 	} else if (error instanceof ScreenshotNetworkError) {
@@ -180,6 +181,14 @@ try {
 	}
 }
 ```
+
+Beside what they always had, the errors carry what the API's answer says: `apiCode` is its own code, `fix` says what to do about it, and `retryable` whether the same call may work later without a change. Each is `undefined` when the answer doesn't say it.
+
+There are two codes: `code` is the package's own word for the kind of error, such as `screenshot_failed`, and `apiCode` is the API's, such as `SCREENSHOT_FAILED`.
+
+A screenshot can take us up to 90 seconds, so the client waits 120 unless you set `timeout`. If your platform stops your code sooner, set `timeout` below its limit, so that you still get the error.
+
+Each call sends one request and is never repeated by itself. If a call runs out of time or its connection breaks, the screenshot may still have been taken and counted.
 
 ## Runtime Examples
 
@@ -198,7 +207,7 @@ Examples are included in this package:
 | --------- | -------- | -------- | --------------------------- | -------------------- |
 | `apiKey`  | `string` | Yes      | None                        | Your API key         |
 | `baseUrl` | `string` | No       | `https://screenshotapi.to`  | API base URL         |
-| `timeout` | `number` | No       | `60000`                     | Request timeout (ms) |
+| `timeout` | `number` | No       | `120000`                    | Request timeout (ms) |
 
 ### `client.screenshot(options)`
 

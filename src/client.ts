@@ -1,5 +1,6 @@
 import {
 	AuthenticationError,
+	type ErrorDetails,
 	InsufficientCreditsError,
 	InvalidAPIKeyError,
 	ScreenshotAPIError,
@@ -16,7 +17,14 @@ import type {
 } from './types'
 
 const DEFAULT_BASE_URL = 'https://screenshotapi.to'
-const DEFAULT_TIMEOUT = 60_000
+/** A picture can take us 90 seconds, so by now the answer is there, whatever it is. */
+const DEFAULT_TIMEOUT = 120_000
+/**
+ * One call is one request, as each request that reaches us is a picture taken and counted. Bun sends a GET
+ * again when a reused connection breaks under it; on a connection of its own it doesn't. Elsewhere `false`
+ * is what `fetch` does anyway.
+ */
+const KEEPALIVE = false
 
 function isAbortError(error: unknown): boolean {
 	return (
@@ -34,6 +42,15 @@ function setSearchParam(params: URLSearchParams, key: string, value: unknown) {
 		return
 	}
 	params.set(key, String(value))
+}
+
+function errorDetails(body: Record<string, unknown>): ErrorDetails {
+	return {
+		apiCode: typeof body.code === 'string' ? body.code : undefined,
+		fix: typeof body.fix === 'string' ? body.fix : undefined,
+		retryable:
+			typeof body.retryable === 'boolean' ? body.retryable : undefined
+	}
 }
 
 function setBodyValue(
@@ -135,6 +152,7 @@ export class ScreenshotAPI {
 					'content-type': 'application/json'
 				},
 				body: JSON.stringify(this.buildBody(options)),
+				keepalive: KEEPALIVE,
 				signal: controller.signal
 			})
 		}
@@ -143,6 +161,7 @@ export class ScreenshotAPI {
 		return fetch(`${endpoint}?${params.toString()}`, {
 			method: 'GET',
 			headers,
+			keepalive: KEEPALIVE,
 			signal: controller.signal
 		})
 	}
@@ -233,26 +252,30 @@ export class ScreenshotAPI {
 		}
 
 		const message = String(body.error ?? body.message ?? 'Unknown error')
+		const details = errorDetails(body)
 
 		switch (response.status) {
 			case 401:
-				throw new AuthenticationError(message)
+				throw new AuthenticationError(message, details)
 			case 402:
 				throw new InsufficientCreditsError(
 					message,
-					Number(body.creditBalance ?? body.balance ?? 0)
+					Number(body.creditBalance ?? body.balance ?? 0),
+					details
 				)
 			case 403:
-				throw new InvalidAPIKeyError(message)
+				throw new InvalidAPIKeyError(message, details)
 			case 500:
 				throw new ScreenshotFailedError(
-					String(body.message ?? body.error ?? 'Screenshot failed')
+					String(body.message ?? body.error ?? 'Screenshot failed'),
+					details
 				)
 			default:
 				throw new ScreenshotAPIError(
 					message,
 					response.status,
-					'unknown_error'
+					'unknown_error',
+					details
 				)
 		}
 	}

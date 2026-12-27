@@ -13,17 +13,13 @@ export default {
 			return Response.json({ error: 'url is required' }, { status: 400 })
 		}
 
-		const client = new ScreenshotAPI({
-			apiKey: env.SCREENSHOTAPI_KEY,
-			timeout: 30_000
-		})
+		const client = new ScreenshotAPI({ apiKey: env.SCREENSHOTAPI_KEY })
 
 		try {
 			const screenshot = await client.screenshot({
 				url,
 				type: 'webp',
-				quality: 85,
-				waitUntil: 'networkidle0'
+				quality: 85
 			})
 
 			return new Response(screenshot.image, {

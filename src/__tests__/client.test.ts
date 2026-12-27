@@ -1,5 +1,14 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	mock,
+	spyOn,
+	test
+} from 'bun:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ScreenshotAPI } from '../client'
@@ -101,16 +110,19 @@ describe('constructor', () => {
 		)
 	})
 
-	test('sets default timeout to 60000', async () => {
-		let signalUsed: AbortSignal | undefined
-		mockFetch((_url, init) => {
-			signalUsed = init?.signal as AbortSignal | undefined
-			return successResponse()
-		})
-		const client = new ScreenshotAPI({ apiKey: TEST_KEY })
-		await client.screenshot({ url: 'https://example.com' })
-		expect(signalUsed).toBeDefined()
-		expect(signalUsed?.aborted).toBe(false)
+	test.each([
+		['120 seconds unless a wait is set', undefined, 120_000],
+		['the wait that was set', 5000, 5000]
+	])('waits %s', async (_name, timeout, expected) => {
+		mockFetch(() => successResponse())
+		const timers = spyOn(globalThis, 'setTimeout')
+		try {
+			const client = new ScreenshotAPI({ apiKey: TEST_KEY, timeout })
+			await client.screenshot({ url: 'https://example.com' })
+			expect(timers.mock.calls.map(([, ms]) => ms)).toEqual([expected])
+		} finally {
+			timers.mockRestore()
+		}
 	})
 })
 
@@ -371,6 +383,24 @@ describe('screenshot()', () => {
 		}
 	})
 
+	test('handles 402 → InsufficientCreditsError with creditBalance', async () => {
+		mockFetch(() =>
+			errorResponse(402, {
+				error: 'Not enough credits',
+				creditBalance: 7
+			})
+		)
+
+		const client = new ScreenshotAPI({ apiKey: TEST_KEY })
+		try {
+			await client.screenshot({ url: 'https://example.com' })
+			expect.unreachable('should have thrown')
+		} catch (err) {
+			expect(err).toBeInstanceOf(InsufficientCreditsError)
+			expect((err as InsufficientCreditsError).balance).toBe(7)
+		}
+	})
+
 	test('handles 402 → defaults balance to 0 when not in body', async () => {
 		mockFetch(() => errorResponse(402, { error: 'No credits' }))
 
@@ -459,6 +489,123 @@ describe('screenshot()', () => {
 			expect((err as ScreenshotAPIError).status).toBe(502)
 			expect((err as ScreenshotAPIError).code).toBe('unknown_error')
 			expect((err as ScreenshotAPIError).message).toContain('502')
+		}
+	})
+
+	test.each([
+		[
+			'a page that could not be taken',
+			500,
+			{
+				error: 'Screenshot failed',
+				code: 'SCREENSHOT_FAILED',
+				reason: 'words_missing',
+				message: 'The page never showed "In stock".',
+				fix: 'Check that the address is right and that anyone can open the page, then send the request again.',
+				retryable: false,
+				docsUrl: 'https://screenshotapi.to/docs/api/screenshot'
+			},
+			{
+				name: 'ScreenshotFailedError',
+				message: 'The page never showed "In stock".',
+				code: 'screenshot_failed',
+				apiCode: 'SCREENSHOT_FAILED',
+				fix: 'Check that the address is right and that anyone can open the page, then send the request again.',
+				retryable: false
+			}
+		],
+		[
+			'too many at once',
+			429,
+			{
+				error: 'Too many at once',
+				code: 'TOO_MANY_AT_ONCE',
+				message: 'This account already has 20 screenshots being taken.',
+				fix: 'Wait for some of them to finish, then send this request again.',
+				retryable: true,
+				retryAfterSeconds: 5
+			},
+			{
+				name: 'ScreenshotAPIError',
+				message: 'Too many at once',
+				code: 'unknown_error',
+				apiCode: 'TOO_MANY_AT_ONCE',
+				fix: 'Wait for some of them to finish, then send this request again.',
+				retryable: true
+			}
+		],
+		[
+			'no screenshots left, which has no code',
+			402,
+			{
+				error: 'Insufficient quota',
+				message: 'No screenshots left this month.',
+				creditBalance: 0
+			},
+			{
+				name: 'InsufficientCreditsError',
+				message: 'Insufficient quota',
+				code: 'insufficient_credits',
+				apiCode: undefined,
+				fix: undefined,
+				retryable: undefined
+			}
+		],
+		[
+			'fields of another kind than we send',
+			403,
+			{ error: 'No', code: 7, fix: null, retryable: 'yes' },
+			{
+				name: 'InvalidAPIKeyError',
+				message: 'No',
+				code: 'invalid_api_key',
+				apiCode: undefined,
+				fix: undefined,
+				retryable: undefined
+			}
+		]
+	])('carries what the answer says: %s', async (_name, status, body, expected) => {
+		mockFetch(() => errorResponse(status, body))
+		const client = new ScreenshotAPI({ apiKey: TEST_KEY })
+		const error = await client
+			.screenshot({ url: 'https://example.com' })
+			.catch(error => error)
+
+		expect(error).toBeInstanceOf(ScreenshotAPIError)
+		const { name, message, code, apiCode, fix, retryable } = error
+		expect({ name, message, code, apiCode, fix, retryable }).toEqual(
+			expected
+		)
+		expect(error.status).toBe(status)
+	})
+
+	test('sends one request a call, also when a connection breaks', async () => {
+		// Answers the first request, then hangs up on whatever comes next on the same connection.
+		let requests = 0
+		const server = createServer(socket => {
+			let onThisOne = 0
+			socket.on('error', () => {})
+			socket.on('data', () => {
+				requests++
+				if (++onThisOne > 1) return socket.destroy()
+				socket.write(
+					'HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: 4\r\n\r\nfake'
+				)
+			})
+		})
+		await new Promise<void>(ready => server.listen(0, '127.0.0.1', ready))
+		try {
+			const { port } = server.address() as AddressInfo
+			const client = new ScreenshotAPI({
+				apiKey: TEST_KEY,
+				baseUrl: `http://127.0.0.1:${port}`
+			})
+			await client.screenshot({ url: 'https://example.com' })
+			await Bun.sleep(50)
+			await client.screenshot({ url: 'https://example.com' })
+			expect(requests).toBe(2)
+		} finally {
+			server.close()
 		}
 	})
 

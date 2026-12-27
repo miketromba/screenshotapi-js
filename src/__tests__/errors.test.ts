@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
 	AuthenticationError,
+	type ErrorDetails,
 	InsufficientCreditsError,
 	InvalidAPIKeyError,
 	ScreenshotAPIError,
@@ -25,6 +26,26 @@ describe('ScreenshotAPIError', () => {
 	test('extends Error', () => {
 		const err = new ScreenshotAPIError('x', 500, 'err')
 		expect(err).toBeInstanceOf(Error)
+	})
+
+	test('has only what the answer said', () => {
+		const said = (details?: ErrorDetails) =>
+			Object.keys(new ScreenshotAPIError('x', 500, 'err', details))
+		const always = said()
+		for (const name of ['apiCode', 'fix', 'retryable']) {
+			expect(always).not.toContain(name)
+		}
+		expect(
+			said({ apiCode: undefined, fix: 'Try again.', retryable: false })
+		).toEqual([...always, 'fix', 'retryable'])
+	})
+
+	test('leaves a getter of a subclass alone', () => {
+		class OwnError extends ScreenshotAPIError {}
+		Object.defineProperty(OwnError.prototype, 'retryable', {
+			get: () => true
+		})
+		expect(new OwnError('x', 500, 'err').retryable).toBe(true)
 	})
 })
 

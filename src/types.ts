@@ -1,6 +1,7 @@
 export interface ScreenshotAPIConfig {
 	apiKey: string
 	baseUrl?: string
+	/** How long to wait for an answer, in milliseconds. 120000 unless you set it. */
 	timeout?: number
 }
 
